@@ -108,6 +108,11 @@ class AgentService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val app get() = application as DroidApp
     private val nm get() = getSystemService(NotificationManager::class.java)
+    private val wakeLock by lazy {
+        getSystemService(android.os.PowerManager::class.java)
+            .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "droid:agent-worker")
+            .apply { setReferenceCounted(false) }
+    }
     private var loop: Job? = null
     private var fgId: String? = null
     private var lastStartId = 0
@@ -135,13 +140,29 @@ class AgentService : Service() {
         nm.createNotificationChannel(NotificationChannel(CH_RUN, getString(R.string.settings_channel_running), NotificationManager.IMPORTANCE_LOW))
         nm.createNotificationChannel(NotificationChannel(CH_DONE, getString(R.string.settings_channel_done), NotificationManager.IMPORTANCE_DEFAULT))
         tracked += id
+        acquireWake()
         if (fgId == null || fgId !in app.runner.screens.value) fgId = id
         startForeground(nid(fgId!!), ongoing(fgId!!), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         if (loop?.isActive != true) loop = scope.launch { watch() }
         return START_NOT_STICKY
     }
 
-    override fun onDestroy() { scope.cancel() }
+    override fun onDestroy() {
+        releaseWake()
+        scope.cancel()
+    }
+
+    private fun acquireWake() {
+        runCatching {
+            if (!wakeLock.isHeld) wakeLock.acquire(2 * 60 * 60_000L)  // 2h safety cap
+        }.onFailure { Log.w("Droid", "wakelock acquire: ${it.message}") }
+    }
+
+    private fun releaseWake() {
+        runCatching {
+            if (wakeLock.isHeld) wakeLock.release()
+        }.onFailure { Log.w("Droid", "wakelock release: ${it.message}") }
+    }
 
     /**
      * Reacts to run/transcript changes (no polling); notification updates are throttled to ~1/s.
@@ -152,6 +173,7 @@ class AgentService : Service() {
         combine(app.runner.running, app.runner.screens, app.store.convs, app.runner.doing) { _, _, _, _ -> }.collect {
             val busy = app.runner.running.value.keys
             val runs = app.runner.screens.value.keys
+            if (busy.isNotEmpty()) acquireWake() else releaseWake()
             // With an ongoing notification: working, or holding its screen for a reply (not one whose agent is exiting,
             // its screen gone).
             val shown = app.runner.screens.value.filterValues { it.port != null }.keys + busy
@@ -165,6 +187,7 @@ class AgentService : Service() {
             // Up while any run is, one exiting after its answer too: its agent may go on (to a message sent mid-turn),
             // which a frozen app wouldn't see.
             if (runs.isEmpty()) {
+                releaseWake()
                 posted.clear()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf(lastStartId)

@@ -1,47 +1,83 @@
 #!/bin/sh
 # Screenshot this task's hidden display ($AGENT_DISPLAY) and print the PNG's path, the same each time; view it with the
 # Read tool. `shot --text` instead lists what's on it as text: each label, field and control, and where to tap it.
-# Either waits until the screen has settled (at most 2 s, and it says when it was still changing), so there's no need
-# to sleep first. The display's helper (VdHelper in the app) answers both, from what it shows; it writes into Android's
-# /data/local/tmp/droid/vd: at /proc/1/root in the chroot, at its own path under proot (DROID_HOST is empty there).
+# `shot --fast` / `shot --text --fast` skip the settle wait for live games and animated UIs.
+# `shot --state` returns foreground app/activity + UI elements (with clickable/id metadata) in one fast call.
 #
-# Also, through `tap` and `fill` (each a line that calls this):
-#   tap LABEL | tap X Y      taps what `shot --text` lists as LABEL (by its whole name, any case), or a place
-#   fill [FIELD] TEXT        sets a text field to TEXT at once, any language (the helper does it as an accessibility
-#                            service would): the field named FIELD, or the one with the cursor
-# And `shot --hook`: Claude Code's hook before each Read (settings.json). Reading /tmp/screen.png takes a shot first and
-# reads that, so one step both takes and shows it; any other Read goes on untouched.
+# Also, through `tap`, `swipe`, `key`, and `fill` (each calls this):
+#   tap LABEL | tap X Y [MS]         taps directly via VdHelper (InputManagerGlobal, ~1-3ms), fallback to `android input`
+#   swipe X1 Y1 X2 Y2 [MS]           smooth swipe directly via VdHelper, fallback to `android input swipe`
+#   key KEYCODE                      key event directly via VdHelper, fallback to `android input keyevent`
+#   fill [FIELD] TEXT                sets a text field to TEXT at once, any language
+#   batch                            reads action lines from stdin and runs them in one VdHelper round-trip
+#   top                              prints the foreground pkg/activity on $AGENT_DISPLAY
+# And `shot --hook`: Claude Code's hook before each Read (settings.json).
 V=/data/local/tmp/droid/vd/$AGENT_DISPLAY
 D=${DROID_HOST-/proc/1/root}$V
 OUT=/tmp/shot-$AGENT_DISPLAY.png
 
-# ask KIND [REQUEST]: the helper's answer to a KIND request (shot, text or fill), or failure if none comes within 10 s.
-# A REQUEST's content is written whole (by rename): the helper may look at any moment.
+# wait_done FILE TIMEOUT_TICKS: waits for FILE in ~10ms increments (uses Python when available, else sleep 0.05).
+wait_done() {
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -I -c "
+import os, sys, time
+p, n = sys.argv[1], int(sys.argv[2])
+for _ in range(n):
+    if os.path.exists(p): sys.exit(0)
+    time.sleep(0.01)
+sys.exit(1)
+" "$1" "$2"
+  else
+    _t=0
+    _max=$(( ($2 + 4) / 5 ))
+    while [ "$_t" -lt "$_max" ]; do
+      [ -f "$1" ] && return 0
+      sleep 0.05
+      _t=$((_t + 1))
+    done
+    return 1
+  fi
+}
+
+# ask KIND [REQUEST] [TIMEOUT_TICKS]: helper answer for shot/text/fill/act; default 10s (1000 x 10ms).
 ask() {
-  rm -f "$D/$1.done"
-  if [ $# -gt 1 ]; then printf '%s' "$2" > "$D/$1.new" && mv -f "$D/$1.new" "$D/$1.req" || return 1
-  else touch "$D/$1.req" || return 1; fi
-  for _ in $(seq 200); do [ -f "$D/$1.done" ] && return 0; sleep 0.05; done
-  rm -f "$D/$1.req"
+  _k=$1
+  _req=$2
+  _ticks=${3:-1000}
+  rm -f "$D/$_k.done"
+  if [ -n "$_req" ]; then printf '%s' "$_req" > "$D/$_k.new" && mv -f "$D/$_k.new" "$D/$_k.req" || return 1
+  else touch "$D/$_k.req" || return 1; fi
+  if wait_done "$D/$_k.done" "$_ticks"; then return 0; fi
+  rm -f "$D/$_k.req"
   return 1
 }
+
+# fast_act CMD: runs a direct action via VdHelper act.req (fast 0.5s timeout for old helpers without act.req).
+fast_act() {
+  ask act "$1" 50 && [ -s "$D/act.done" ] || return 1
+  cat "$D/act.done"
+  return 0
+}
+
 changing() {
   if grep -q changing "$D/$1.done" 2>/dev/null; then echo "(the screen was still changing: shot again for a later look)"; fi
 }
 
-# picture: the display as a PNG at $OUT; else says why not and fails.
+# picture [fast]: the display as a PNG at $OUT; else says why not and fails.
 picture() {
   rm -f "$D/shot.png"
-  if ! ask shot; then echo "no screenshot: the hidden display didn't answer within 10 s"; return 1
+  _mode=
+  [ "$1" = fast ] && _mode=fast
+  if ! ask shot "$_mode"; then echo "no screenshot: the hidden display didn't answer within 10 s"; return 1
   elif [ -f "$D/shot.png" ]; then cp "$D/shot.png" "$OUT"
   else echo "no frame yet: nothing has been drawn on the hidden display"; return 1; fi
 }
 
+FAST=
 case "$1" in
 --hook)
   IN=$(cat)
   case "$IN" in *'"/tmp/screen.png"'*) ;; *) exit 0 ;; esac
-  # The answer for Claude Code: read this shot instead, or don't, saying why (it sees the reason as the Read's error)
   if [ -z "$AGENT_DISPLAY" ]; then WHY="no hidden display in this run"
   else WHY=$(picture) && WHY=; fi
   if [ -n "$WHY" ]; then
@@ -51,6 +87,38 @@ case "$1" in
     printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","updatedInput":{"file_path":"%s"}%s}}\n' "$OUT" "$NOTE"
   fi
   exit 0 ;;
+--top)
+  if OUT_TOP=$(fast_act "top"); then
+    echo "$OUT_TOP"
+    exit 0
+  fi
+  exec android "dumpsys activity activities | grep -m1 'topResumedActivity\|mResumedActivity'" ;;
+--key)
+  shift
+  [ -n "$1" ] || { echo "usage: key KEYCODE" >&2; exit 2; }
+  if fast_act "key $1" >/dev/null; then
+    echo "key $1"
+    exit 0
+  fi
+  exec android "input keyevent $1" ;;
+--swipe)
+  shift
+  [ $# -ge 4 ] || { echo "usage: swipe X1 Y1 X2 Y2 [DURATION_MS]" >&2; exit 2; }
+  _dur=${5:-250}
+  if fast_act "swipe $1 $2 $3 $4 $_dur" >/dev/null; then
+    echo "swiped $1,$2 -> $3,$4 (${_dur}ms)"
+    exit 0
+  fi
+  exec android "input swipe $1 $2 $3 $4 $_dur" ;;
+--batch)
+  _cmds=$(cat)
+  [ -n "$_cmds" ] || exit 0
+  if OUT_B=$(fast_act "$_cmds"); then
+    echo "$OUT_B"
+    exit 0
+  fi
+  echo "batch failed: helper did not answer" >&2
+  exit 1 ;;
 --fill)
   shift
   case $# in
@@ -67,21 +135,43 @@ $1" || { echo "no answer: the hidden display didn't answer within 10 s"; exit 1;
   exit ;;
 --tap)
   shift
-  [ -n "$*" ] || { echo "usage: tap LABEL | tap X Y" >&2; exit 2; }
-  if [ $# -eq 2 ]; then case "$1$2" in *[!0-9]*) ;; *) exec android "input tap $1 $2" ;; esac; fi
+  [ -n "$*" ] || { echo "usage: tap LABEL | tap X Y [DURATION_MS]" >&2; exit 2; }
+  if [ $# -eq 2 ] || [ $# -eq 3 ]; then
+    case "$1$2${3:-}" in *[!0-9]*) ;; *)
+      if fast_act "tap $1 $2 ${3:-0}" >/dev/null; then
+        echo "tapped $1,$2"
+        exit 0
+      fi
+      if [ -n "$3" ]; then exec android "input swipe $1 $2 $1 $2 $3"
+      else exec android "input tap $1 $2"; fi ;;
+    esac
+  fi
   MODE=tap ;;
---text) MODE=text ;;
+--state)
+  MODE=state
+  FAST=fast
+  shift
+  [ "$1" = --settle ] && FAST= ;;
+--text)
+  MODE=text
+  shift
+  [ "$1" = --fast ] && { FAST=fast; shift; } ;;
+--fast)
+  picture fast && echo "$OUT"
+  exit ;;
 *)
   picture && echo "$OUT" && changing shot
   exit ;;
 esac
 
-# The helper writes what `uiautomator dump --windows` would (an option its help leaves out), for this display only; if
-# it can't, Android's own dump, which takes 2-3 s. This keeps only what reads or acts: text, descriptions, fields,
-# switches, lists.
+# Dump UI tree from VdHelper (fast in-process UiAutomation) with fallback to Android's uiautomator.
 rm -f "$D/ui.xml"
-ask text && [ -s "$D/ui.xml" ] || OUT=$(android "uiautomator dump --windows $V/ui.xml" 2>&1)
+ask text "$FAST" && [ -s "$D/ui.xml" ] || OUT=$(android "uiautomator dump --windows $V/ui.xml" 2>&1)
 [ -s "$D/ui.xml" ] || { echo "no text: Android couldn't read the hidden display (${OUT:-no answer}); use shot"; exit 1; }
+if [ "$MODE" = state ]; then
+  _top=$(fast_act "top" 2>/dev/null)
+  [ -n "$_top" ] && echo "TOP: $_top"
+fi
 SAID=$(python3 -I - "$D/ui.xml" "$AGENT_DISPLAY" "$MODE" "$*" <<'EOF'
 import re, sys
 import xml.etree.ElementTree as ET
@@ -92,12 +182,16 @@ except ET.ParseError as e:
 mine = [d for d in displays.iter('display') if d.get('id') == sys.argv[2]]
 if not mine:
     sys.exit("no text: nothing is open on the hidden display; use shot")
+mode = sys.argv[3] if len(sys.argv) > 3 else 'text'
+show_meta = (mode == 'state')
 lines = []
 for window in mine[0].iter('window'):
     for n in window.iter('node'):
         text = ' '.join((n.get('text') or '').split())[:200]
         desc = ' '.join((n.get('content-desc') or '').split())[:200]
         cls = (n.get('class') or '').rsplit('.', 1)[-1]
+        rid = (n.get('resource-id') or '').rsplit('/', 1)[-1]
+        pkg = n.get('package') or ''
         field = 'EditText' in cls
         if field and not text and not desc:
             desc = ' '.join((n.get('hint') or '').split())[:200]  # an empty field's hint says what it's for
@@ -112,11 +206,14 @@ for window in mine[0].iter('window'):
             flags.append('selected')
         if n.get('enabled') == 'false':
             flags.append('disabled')
+        if show_meta and n.get('clickable') == 'true':
+            flags.append('clickable')
         # A list that scrolls: the helper says which way it has more (Android's own dump only that it's scrollable)
         ahead = [n.get('more-before') == 'true', n.get('more-after') == 'true']
         scrolls = n.get('scrollable') == 'true' and (n.get('more-before') is None or any(ahead))
-        # Worth a line: words, or a field, switch or list; a bare box (selected or tappable) has its label on a child
-        if not (text or desc or field or n.get('checkable') == 'true' or scrolls):
+        # Worth a line: words, or a field, switch, list (or in state mode, clickable id'd icon/button)
+        has_meta_target = show_meta and n.get('clickable') == 'true' and rid
+        if not (text or desc or field or n.get('checkable') == 'true' or scrolls or has_meta_target):
             continue
         m = re.match(r'\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]', n.get('bounds') or '')
         if not m:
@@ -129,13 +226,22 @@ for window in mine[0].iter('window'):
             more = [w for w, a in zip(ways, ahead) if a]
             flags.append('scrolls: more ' + ' and '.join(more) if more else 'scrolls')
         label = text if not desc or desc == text else (f'{text} ({desc})' if text else desc)
+        if show_meta and not label and rid:
+            label = f'#{rid}'
         x, y = (x1 + x2) // 2, (y1 + y2) // 2
         if lines and lines[-1][0] == label and abs(lines[-1][1] - x) < 100 and abs(lines[-1][2] - y) < 100:
             continue  # a tab or button and the label inside it: once
-        line = f"{label or cls}  @{x},{y}" + (f"  [{', '.join(flags)}]" if flags else '')
-        lines.append((label, x, y, line, {s for s in (label, text, desc) if s}, 'disabled' in flags))
+        extra = f"  [{', '.join(flags)}]" if flags else ''
+        if show_meta and rid and label != f'#{rid}':
+            extra += f"  id={rid}"
+        line = f"{label or cls}  @{x},{y}{extra}"
+        lines.append((label, x, y, line, {s for s in (label, text, desc) if s}, 'disabled' in flags, pkg))
 listing = '\n'.join(l[3] for l in lines) if lines else "no text on the hidden display (a picture or a game, say); use shot"
-if (sys.argv[3] if len(sys.argv) > 3 else 'text') == 'text':
+if mode in ('text', 'state'):
+    if show_meta:
+        pkgs = sorted({l[6] for l in lines if l[6]})
+        if pkgs:
+            print("PKGS: " + ", ".join(pkgs))
     print(listing)
     sys.exit()
 
@@ -167,10 +273,14 @@ CODE=$?
 case "$SAID" in
   'TAP '*)
     set -f; set -- $SAID
-    android "input tap $2 $3" || exit
-    echo "tapped ${SAID#TAP * * }"
+    if fast_act "tap $2 $3 0" >/dev/null; then
+      echo "tapped ${SAID#TAP * * }"
+    else
+      android "input tap $2 $3" || exit
+      echo "tapped ${SAID#TAP * * }"
+    fi
     changing text ;;
   *) [ -n "$SAID" ] && echo "$SAID"
-     changing text ;;
+     [ "$FAST" = fast ] || changing text ;;
 esac
 exit $CODE

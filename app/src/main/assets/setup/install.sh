@@ -53,7 +53,7 @@ if [ ! -x $R/bin/busybox ]; then
 fi
 put "$SRC/enter.sh" $BASE/enter.sh 755
 for f in vd-start.sh vd-stop.sh; do put "$SRC/$f" $BASE/$f 755; done
-for f in phone-agent android shot tap fill droid droid-bridge droid-browser droid-engine droid-install-engine; do put "$SRC/bin/$f" $R/usr/local/bin/$f 755; done
+for f in phone-agent android shot tap swipe key fill requ droid droid-bridge droid-browser droid-engine droid-install-engine; do put "$SRC/bin/$f" $R/usr/local/bin/$f 755; done
 mkdir -p $R/usr/local/lib/droid
 put "$SRC/lock.sh" $R/usr/local/lib/droid/lock.sh 644
 # `android`'s am, input, monkey and cmd for a task, which keep its taps and apps on its hidden display (see android-guard)

@@ -51,11 +51,11 @@ import kotlinx.coroutines.delay
  * finds nothing offers to ask him instead. On a first visit, three things to try.
  */
 
-/** Starting points on a first visit: a tap sends the request. The quick ones, so a first try answers within a minute. */
-private val STARTERS = listOf(
-    Triple(R.drawable.ic_s_calendar, R.string.chat_starter_calendar, R.string.chat_starter_calendar_request),
-    Triple(R.drawable.ic_s_alarm, R.string.chat_starter_timer, R.string.chat_starter_timer_request),
-    Triple(R.drawable.ic_s_dnd, R.string.chat_starter_quiet, R.string.chat_starter_quiet_request),
+/** Starting points on a first visit: tailored directly to [TargetApp] (com.requapp.requ) game & task automation. */
+private val STARTER_ICONS = listOf(
+    R.drawable.ic_s_alarm,
+    R.drawable.ic_s_calendar,
+    R.drawable.ic_s_dnd,
 )
 
 @Composable
@@ -93,7 +93,7 @@ fun HomeScreen(
         listening -> stringResource(R.string.chat_listening)
         needs.isNotEmpty() -> pluralStringResource(R.plurals.chat_needs_you, needs.size, numberWords.getOrElse(needs.size - 2) { needs.size.toString() }, needs.size)
         preparing -> stringResource(R.string.chat_preparing)
-        tiles.isEmpty() -> stringResource(R.string.chat_hi_first)
+        tiles.isEmpty() -> "${TargetApp.DISPLAY_NAME} agent ready"
         else -> stringResource(R.string.chat_hi)
     }
     // (Dash spans the width, as on every screen; the list keeps 20 dp from the edges)
@@ -118,10 +118,10 @@ fun HomeScreen(
         }
         item("dash") { DashLine(words, size = DashSize.BIG, rig = rig) }
         if (tiles.isEmpty()) {
-            item("try") { KitLabel(stringResource(R.string.chat_try_saying), side) }
-            itemsIndexed(STARTERS, key = { _, s -> s.second }) { i, (icon, label, request) ->
-                val ask = stringResource(request)
-                KitRow(stringResource(label), side.testTag("suggestion"), lead = { IconTile(icon) }, line = i > 0, onClick = { onAsk(ask) })
+            item("try") { KitLabel("${TargetApp.DISPLAY_NAME} (${TargetApp.PACKAGE})", side) }
+            itemsIndexed(TargetApp.MISSIONS, key = { _, m -> m.title }) { i, m ->
+                val icon = STARTER_ICONS.getOrElse(i) { R.drawable.ic_s_alarm }
+                KitRow(m.title, side.testTag("suggestion"), lead = { IconTile(icon) }, line = i > 0, onClick = { onAsk(m.prompt) })
             }
             return@LazyColumn
         }

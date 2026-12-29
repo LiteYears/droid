@@ -1,0 +1,3 @@
+#!/bin/sh
+# key KEYCODE: direct keyevent via VdHelper (e.g. 4=Back, 66=Enter; fallback: android input keyevent)
+exec shot --key "$@"

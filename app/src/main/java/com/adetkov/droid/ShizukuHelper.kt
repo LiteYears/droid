@@ -44,6 +44,18 @@ object ShizukuHelper {
         true
     }.getOrDefault(false)
 
+    /** Registers listeners for Shizuku binder start/death so the app can react immediately. Returns an unregister callback. */
+    fun watchBinder(onChanged: () -> Unit): () -> Unit {
+        val received = Shizuku.OnBinderReceivedListener { onChanged() }
+        val dead = Shizuku.OnBinderDeadListener { onChanged() }
+        runCatching { Shizuku.addBinderReceivedListenerSticky(received) }
+        runCatching { Shizuku.addBinderDeadListener(dead) }
+        return {
+            runCatching { Shizuku.removeBinderReceivedListener(received) }
+            runCatching { Shizuku.removeBinderDeadListener(dead) }
+        }
+    }
+
     /**
      * Prompts the user for Shizuku permission via Shizuku's system dialog.
      * Calls [onResult] with `true` if granted, `false` otherwise.

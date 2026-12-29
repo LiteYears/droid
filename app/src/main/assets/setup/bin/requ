@@ -1,0 +1,101 @@
+#!/bin/sh
+# requ: dedicated helper CLI for com.requapp.requ (AttaPoll) autonomous game/task agent.
+# Runs on the agent's hidden display ($AGENT_DISPLAY) using fast direct VdHelper actions.
+#
+# Usage:
+#   requ launch        Launch or bring com.requapp.requ to front on $AGENT_DISPLAY
+#   requ status        Fast combined status: foreground app/activity + UI elements
+#   requ close-ad      Detect and tap common ad/popup close, skip, dismiss, or continue controls
+#   requ back          Send Back key directly via VdHelper
+#   requ restart       Force-stop and cleanly relaunch com.requapp.requ on $AGENT_DISPLAY
+#   requ games         Open com.requapp.requ and show current screen state
+#   requ packages      List installed third-party game/app packages (excluding system)
+#
+PKG=com.requapp.requ
+
+launch_app() {
+  # Prefer monkey -p for clean launcher entry; fall back to am start resolution.
+  if android "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p $PKG" >/dev/null 2>&1; then
+    sleep 1
+    return 0
+  fi
+  android "monkey -p $PKG -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1
+  sleep 1
+}
+
+case "${1:-status}" in
+launch|back-to-app)
+  launch_app
+  echo "launched $PKG on display $AGENT_DISPLAY"
+  shot --state ;;
+restart)
+  android "am force-stop $PKG" >/dev/null 2>&1
+  sleep 0.5
+  launch_app
+  echo "restarted $PKG on display $AGENT_DISPLAY"
+  shot --state ;;
+status)
+  shot --state ;;
+back)
+  key 4 ;;
+games)
+  TOP=$(shot --top 2>/dev/null || true)
+  case "$TOP" in
+    "$PKG"*) ;;
+    *) launch_app ;;
+  esac
+  shot --state ;;
+packages)
+  android "pm list packages -3" | sed 's/^package://' | sort ;;
+close-ad)
+  STATE=$(shot --state 2>&1) || { echo "$STATE"; exit 1; }
+  TARGET=$(printf '%s\n' "$STATE" | python3 -I -c "
+import re, sys
+lines = sys.stdin.read().splitlines()
+# High-confidence close/skip/dismiss tokens in priority order
+exact = [
+    'close', 'close ad', 'close button', 'skip', 'skip ad', 'skip video',
+    'dismiss', 'no thanks', 'not now', 'maybe later', 'later', 'got it',
+    'ok', 'okay', 'continue', 'done', 'x', '×', '✕', '✖', 'cancel',
+]
+id_hints = ('close', 'skip', 'dismiss', 'cancel_btn', 'btn_close', 'iv_close', 'ad_close', 'interstitial_close')
+candidates = []
+for line in lines:
+    if line.startswith(('TOP:', 'PKGS:')):
+        continue
+    m = re.match(r'^(.+?)\s+@(\d+),(\d+)(.*)$', line)
+    if not m:
+        continue
+    label, x, y, rest = m.group(1).strip(), int(m.group(2)), int(m.group(3)), m.group(4)
+    if 'disabled' in rest:
+        continue
+    low = label.lower().strip()
+    rid = ''
+    rm = re.search(r'id=([^\s]+)', rest)
+    if rm:
+        rid = rm.group(1).lower()
+    elif low.startswith('#'):
+        rid = low[1:]
+    if low in exact:
+        score = exact.index(low)
+        candidates.append((score, x, y, label))
+    elif any(h in rid for h in id_hints):
+        candidates.append((50, x, y, label))
+if candidates:
+    candidates.sort(key=lambda c: c[0])
+    _, x, y, label = candidates[0]
+    print(f'{x} {y} {label}')
+")
+  if [ -n "$TARGET" ]; then
+    set -f; set -- $TARGET
+    X=$1; Y=$2; shift 2
+    tap "$X" "$Y"
+    echo "dismissed ad/popup: $* @$X,$Y"
+    exit 0
+  fi
+  echo "no obvious ad close button found; trying shot or key 4"
+  exit 1 ;;
+*)
+  echo "usage: requ {launch|restart|status|games|close-ad|back|packages}" >&2
+  exit 2 ;;
+esac

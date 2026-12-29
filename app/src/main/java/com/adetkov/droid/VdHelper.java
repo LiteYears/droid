@@ -309,7 +309,7 @@ public class VdHelper {
         File dir = new File(ROOT, String.valueOf(displayId));
         dir.mkdirs();
         if (OwnerFocus.NEEDED) OwnerFocus.keep(displayManager(ctx).getDisplay(0), displayId, dir);
-        File shotReq = new File(dir, "shot.req"), textReq = new File(dir, "text.req"), fillReq = new File(dir, "fill.req");
+        File shotReq = new File(dir, "shot.req"), textReq = new File(dir, "text.req"), fillReq = new File(dir, "fill.req"), actReq = new File(dir, "act.req");
         if (server != null) {
             java.net.ServerSocket ss = server;
             Thread t = new Thread(() -> serveFrames(ss, token, displayId));
@@ -328,7 +328,20 @@ public class VdHelper {
                 pending = img;
                 settle.frame(now);
             }
+            // Fast direct actions (tap, swipe, key, text, top, batch): execute immediately with zero settle wait.
+            if (actReq.exists()) {
+                held = false;
+                if (virtualDevice != null && vd.getDisplay().getState() != android.view.Display.STATE_ON && power(false)) {
+                    asleep = false;
+                }
+                String req = readText(actReq);
+                actReq.delete();
+                String result = runActions(req, displayId);
+                writeFile(new File(dir, "act.done"), (result + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
             boolean shot = shotReq.exists(), text = textReq.exists(), fill = fillReq.exists();
+            boolean fastShot = shot && isFast(shotReq);
+            boolean fastText = text && isFast(textReq);
             if (shot || text || fill) {
                 // Dark for any reason (asleep with the phone on a phone with no timeout setting, say): woken, and the
                 // picture waits for a frame drawn since, not the last one before it went dark.
@@ -339,7 +352,7 @@ public class VdHelper {
             // Held and unwatched: asleep (the next viewer, shot or task wakes it, and the app in front is resumed).
             boolean sleep = held && clients.isEmpty();
             if (sleep != asleep && power(sleep)) asleep = sleep;
-            boolean due = settle.due(now);
+            boolean due = settle.due(now) || (fastShot && !settle.fresh) || (fastText && !settle.fresh);
             if (pending != null && ((due && shot) || frameDue())) {
                 latest = toBitmap(pending, w, h);
                 pending.close();
@@ -361,9 +374,9 @@ public class VdHelper {
             }
             if (due) {
                 // What the agent gets besides the picture or text: whether the screen was still changing.
-                byte[] note = (settle.settled(now) ? "" : "changing\n").getBytes(java.nio.charset.StandardCharsets.US_ASCII);
-                settle.done();
-                if (text) {
+                boolean settled = settle.settled(now);
+                byte[] note = ((fastShot || fastText || settled) ? "" : "changing\n").getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+                if (text && (settle.due(now) || fastText)) {
                     textReq.delete();
                     File out = new File(dir, "ui.xml");
                     try {
@@ -374,11 +387,11 @@ public class VdHelper {
                     }
                     writeFile(new File(dir, "text.done"), note);
                 }
-                if (fill) {
+                if (fill && settle.due(now)) {
                     // fill.req: the field's name (or an empty line), then the text, written whole (by rename)
                     String said;
                     try {
-                        String req = new String(java.nio.file.Files.readAllBytes(fillReq.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+                        String req = readText(fillReq);
                         int nl = req.indexOf('\n');
                         said = fill(displayId, nl < 0 ? "" : req.substring(0, nl).trim(), nl < 0 ? req : req.substring(nl + 1));
                     } catch (Throwable e) {
@@ -391,7 +404,7 @@ public class VdHelper {
                     done.write((said + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
                     writeFile(new File(dir, "fill.done"), done.toByteArray());
                 }
-                if (shot) {
+                if (shot && (settle.due(now) || fastShot)) {
                     shotReq.delete();
                     File out = new File(dir, "shot.png");
                     if (latest != null) {
@@ -403,8 +416,11 @@ public class VdHelper {
                     }
                     writeFile(new File(dir, "shot.done"), note);
                 }
+                if (!shotReq.exists() && !textReq.exists() && !fillReq.exists()) {
+                    settle.done();
+                }
             }
-            Thread.sleep(settle.waiting() ? 20 : 100);
+            Thread.sleep(settle.waiting() ? 10 : (asleep ? 100 : 25));
         }
     }
 
@@ -415,7 +431,7 @@ public class VdHelper {
      * hence a short [MOST]: an agent that sees a page still loading looks again.
      */
     static final class Settle {
-        static final long QUIET = 400, MOST = 2000;
+        static final long QUIET = 300, MOST = 1500;
         long lastFrame;  // uptime of the display's latest frame
         long asked;      // uptime the waiting request was first seen; 0: none
         boolean fresh;   // the request woke the display: only a frame drawn since will do (or MOST)
@@ -426,6 +442,112 @@ public class VdHelper {
         boolean settled(long now) { return (!fresh || lastFrame >= asked) && now - Math.max(lastFrame, asked) >= QUIET; }
         boolean due(long now) { return asked != 0 && (settled(now) || now - asked >= MOST); }
         void done() { asked = 0; fresh = false; }
+    }
+
+    static String readText(File f) {
+        try {
+            return new String(java.nio.file.Files.readAllBytes(f.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
+    static boolean isFast(File f) {
+        if (f.length() > 16) return false;
+        return readText(f).trim().equals("fast");
+    }
+
+    /**
+     * Executes one or more direct input/query commands inside VdHelper (in-process via InputManagerGlobal and
+     * ActivityTaskManager), avoiding the ~200-500ms overhead of spawning Android's `input` or `dumpsys` process.
+     * Supported commands (one per line):
+     *   tap X Y [DURATION_MS]
+     *   swipe X1 Y1 X2 Y2 [DURATION_MS]
+     *   key KEYCODE
+     *   text TEXT
+     *   wait MS
+     *   top
+     */
+    static String runActions(String req, int displayId) {
+        StringBuilder out = new StringBuilder();
+        for (String raw : req.split("\n")) {
+            String line = raw.trim();
+            if (line.isEmpty()) continue;
+            String[] a = line.split("\\s+");
+            try {
+                switch (a[0]) {
+                    case "tap": {
+                        float x = Float.parseFloat(a[1]);
+                        float y = Float.parseFloat(a[2]);
+                        long dur = a.length >= 4 ? Math.max(0L, Math.min(5000L, Long.parseLong(a[3]))) : 0L;
+                        tapDirect(x, y, dur, displayId);
+                        out.append("ok tap ").append((int) x).append(' ').append((int) y).append('\n');
+                        break;
+                    }
+                    case "swipe": {
+                        float x1 = Float.parseFloat(a[1]);
+                        float y1 = Float.parseFloat(a[2]);
+                        float x2 = Float.parseFloat(a[3]);
+                        float y2 = Float.parseFloat(a[4]);
+                        long dur = a.length >= 6 ? Math.max(30L, Math.min(5000L, Long.parseLong(a[5]))) : 250L;
+                        swipeDirect(x1, y1, x2, y2, dur, displayId);
+                        out.append("ok swipe\n");
+                        break;
+                    }
+                    case "key": {
+                        int code = Integer.parseInt(a[1]);
+                        key(code, displayId);
+                        out.append("ok key ").append(code).append('\n');
+                        break;
+                    }
+                    case "text": {
+                        if (line.length() > 5) text(line.substring(5), displayId);
+                        out.append("ok text\n");
+                        break;
+                    }
+                    case "wait": {
+                        long ms = Math.max(0L, Math.min(10000L, Long.parseLong(a[1])));
+                        SystemClock.sleep(ms);
+                        out.append("ok wait ").append(ms).append('\n');
+                        break;
+                    }
+                    case "top": {
+                        String top = topActivity(displayId);
+                        out.append(top == null ? "none" : top).append('\n');
+                        break;
+                    }
+                    default:
+                        out.append("err unknown: ").append(a[0]).append('\n');
+                        break;
+                }
+            } catch (Throwable e) {
+                out.append("err ").append(a[0]).append(": ").append(cause(e)).append('\n');
+            }
+        }
+        return out.toString().trim();
+    }
+
+    static void tapDirect(float x, float y, long durationMs, int displayId) {
+        long down = SystemClock.uptimeMillis();
+        touch(MotionEvent.ACTION_DOWN, down, x, y, displayId);
+        if (durationMs > 0) SystemClock.sleep(durationMs);
+        touch(MotionEvent.ACTION_UP, down, x, y, displayId);
+    }
+
+    static void swipeDirect(float x1, float y1, float x2, float y2, long durationMs, int displayId) {
+        int steps = (int) Math.max(5, Math.min(60, durationMs / 16));
+        long stepDelay = Math.max(1L, durationMs / steps);
+        long down = SystemClock.uptimeMillis();
+        touch(MotionEvent.ACTION_DOWN, down, x1, y1, displayId);
+        for (int i = 1; i < steps; i++) {
+            float t = (float) i / steps;
+            float x = x1 + (x2 - x1) * t;
+            float y = y1 + (y2 - y1) * t;
+            SystemClock.sleep(stepDelay);
+            touch(MotionEvent.ACTION_MOVE, down, x, y, displayId);
+        }
+        SystemClock.sleep(stepDelay);
+        touch(MotionEvent.ACTION_UP, down, x2, y2, displayId);
     }
 
     static void writeFile(File f, byte[] b) throws java.io.IOException {
@@ -530,6 +652,9 @@ public class VdHelper {
         attr(x, "content-desc", n.getContentDescription());
         attr(x, "hint", n.getHintText());
         attr(x, "class", n.getClassName());
+        if (n.getPackageName() != null) attr(x, "package", n.getPackageName());
+        if (n.getViewIdResourceName() != null) attr(x, "resource-id", n.getViewIdResourceName());
+        if (n.isClickable()) attr(x, "clickable", "true");
         attr(x, "password", String.valueOf(n.isPassword()));
         attr(x, "checkable", String.valueOf(n.isCheckable()));
         attr(x, "checked", String.valueOf(n.isChecked()));
