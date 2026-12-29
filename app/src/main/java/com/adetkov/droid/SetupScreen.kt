@@ -11,6 +11,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -118,18 +119,35 @@ fun SetupScreen(setup: Setup, firstRun: Boolean, onClose: () -> Unit) {
                     }
                 } else {
                     val detail = when {
+                        s.helper && s.shizukuReady -> stringResource(R.string.setup_shizuku_connected)
                         s.helper -> stringResource(R.string.setup_adb_connected)
+                        s.shizukuRunning -> stringResource(R.string.setup_shizuku_ready)
                         s.paired -> s.helperError ?: stringResource(R.string.setup_adb_paired)
                         else -> stringResource(R.string.setup_adb_unpaired)
                     }
                     Step(1, stringResource(R.string.setup_wireless_title), detail, s.helper) {
-                        if (!s.paired && s.pairing == null) Action(stringResource(R.string.setup_action_pair), "setup_pair", idle, primary = true) { withPermissions { pair(setup, ctx) } }
-                        else if (s.paired && !s.helper) Action(stringResource(R.string.setup_action_start), "setup_start", idle, primary = true) { withPermissions(setup::startHelper) }
+                        if (!s.helper && s.shizukuRunning) {
+                            Action(stringResource(R.string.setup_shizuku_action), "setup_shizuku", idle, primary = true) { setup.connectShizuku() }
+                        } else if (!s.paired && s.pairing == null) {
+                            Action(stringResource(R.string.setup_action_pair), "setup_pair", idle, primary = true) { withPermissions { pair(setup, ctx) } }
+                        } else if (s.paired && !s.helper) {
+                            Action(stringResource(R.string.setup_action_start), "setup_start", idle, primary = true) { withPermissions(setup::startHelper) }
+                        }
                     }
                     SecureSettings(s)
                     AnimatedVisibility(s.pairing != null) { Pairing(s, setup) }
-                    if (s.paired && s.pairing == null && !s.helper) TextButton({ withPermissions { pair(setup, ctx) } }, Modifier.padding(start = 54.dp), enabled = idle) {
-                        Text(stringResource(R.string.setup_action_pair_again), color = P.muted, style = MaterialTheme.typography.bodySmall)
+                    if (!s.helper && s.shizukuInstalled && !s.shizukuRunning) {
+                        TextButton({ setup.connectShizuku() }, Modifier.padding(start = 54.dp).testTag("setup_open_shizuku"), enabled = idle) {
+                            Text(stringResource(R.string.setup_shizuku_open), color = P.muted, style = MaterialTheme.typography.bodySmall)
+                        }
+                    } else if (!s.helper && s.shizukuRunning && s.pairing == null) {
+                        TextButton({ withPermissions { pair(setup, ctx) } }, Modifier.padding(start = 54.dp), enabled = idle) {
+                            Text(stringResource(R.string.setup_use_wireless_instead), color = P.muted, style = MaterialTheme.typography.bodySmall)
+                        }
+                    } else if (s.paired && s.pairing == null && !s.helper) {
+                        TextButton({ withPermissions { pair(setup, ctx) } }, Modifier.padding(start = 54.dp), enabled = idle) {
+                            Text(stringResource(R.string.setup_action_pair_again), color = P.muted, style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 }
                 AccessSwitch(setup, s, idle)
@@ -320,6 +338,7 @@ private fun FirstRun(setup: Setup, onClose: () -> Unit) {
             pairing && s.pairStep < PairingService.CODE_STEP -> Words(stringResource(PairingService.STEPS[s.pairStep].title))
             pairing && s.pairStep == PairingService.CODE_STEP -> Words(stringResource(R.string.setup_type_code_headline))
             pairing -> Words(stringResource(R.string.setup_connecting), progress = true)
+            s.shizukuRunning -> Words(stringResource(R.string.setup_shizuku_connect), stringResource(R.string.setup_shizuku_ready))
             s.paired -> Words(stringResource(R.string.setup_almost_there), s.helperError)
             else -> Words(stringResource(R.string.setup_switches_headline), stringResource(R.string.setup_switches_line))
         }
@@ -382,6 +401,7 @@ private fun FirstRun(setup: Setup, onClose: () -> Unit) {
                                 !s.checked || pairing && s.pairStep >= PairingService.CODE_STEP -> Big("", "setup_wait", enabled = false, hidden = true) {}
                                 s.access == Access.ROOT -> Big(stringResource(R.string.setup_try_again), "setup_retry", enabled = idle) { setup.refresh() }
                                 pairing -> Big(stringResource(R.string.setup_first_open_settings), "setup_open_settings") { openDeveloperOptions(ctx, PairingService.WIRELESS_KEY) }
+                                s.shizukuRunning -> Big(stringResource(R.string.setup_shizuku_connect), "setup_shizuku", enabled = idle) { setup.connectShizuku() }
                                 s.paired -> Big(stringResource(R.string.setup_try_again), "setup_retry", enabled = idle) { withPermissions(setup::startHelper) }
                                 else -> Big(stringResource(R.string.setup_first_open_settings), "setup_open_settings", enabled = idle) { withPermissions { pair(setup, ctx) } }
                             }
@@ -415,6 +435,8 @@ private fun FirstRun(setup: Setup, onClose: () -> Unit) {
                                     !s.checked || pairing && s.pairStep > PairingService.CODE_STEP -> {}
                                     s.access == Access.ROOT -> Small(stringResource(R.string.setup_use_without_root), "setup_access", enabled = idle) { setup.setAccess(Access.ADB) }
                                     pairing -> Small(stringResource(R.string.setup_cancel), "setup_cancel") { setup.cancelPairing() }
+                                    s.shizukuRunning -> Small(stringResource(R.string.setup_use_wireless_instead), "setup_pair_instead", enabled = idle) { withPermissions { pair(setup, ctx) } }
+                                    s.shizukuInstalled && !s.shizukuRunning -> Small(stringResource(R.string.setup_shizuku_open), "setup_open_shizuku", enabled = idle) { setup.connectShizuku() }
                                     s.paired -> Small(stringResource(R.string.setup_action_pair_again), "setup_pair_again", enabled = idle) { withPermissions { pair(setup, ctx) } }
                                     s.su -> Small(stringResource(R.string.setup_use_root_instead), "setup_access", enabled = idle) { setup.setAccess(Access.ROOT) }
                                 }
@@ -522,8 +544,9 @@ private fun OtherAgents(setup: Setup, s: SetupState, idle: Boolean) {
     Text(stringResource(R.string.setup_other_agents), Modifier.padding(start = 4.dp, top = 24.dp, bottom = 8.dp), style = MaterialTheme.typography.labelLarge, color = P.muted)
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(P.surface)) {
         val codex = s.others[Engine.CODEX]
-        Step(1, Engine.CODEX.label, codex?.detail ?: stringResource(R.string.setup_codex_detail), codex?.signedIn == true, optional = true) {
+        Step(1, Engine.CODEX.label, codex?.detail ?: stringResource(R.string.setup_codex_detail), codex?.signedIn == true && !codex.missingHelper, optional = true) {
             if (codex == null) Action(stringResource(R.string.setup_action_install), "setup_install", idle) { setup.installEngine(Engine.CODEX) }
+            else if (codex.missingHelper) Action(stringResource(R.string.setup_action_repair), "setup_repair_codex", idle, primary = true) { setup.installEngine(Engine.CODEX) }
             else if (s.signInUrl == null) {
                 Action(stringResource(if (codex.signedIn) R.string.setup_action_switch else R.string.setup_action_sign_in), if (codex.signedIn) "setup_switch" else "setup_sign_in",
                     idle, primary = !codex.signedIn) { setup.signInCodex() }
@@ -540,8 +563,11 @@ private fun OtherAgents(setup: Setup, s: SetupState, idle: Boolean) {
         Step(2, Engine.OPENCODE.label, oc?.detail ?: stringResource(R.string.setup_opencode_detail), oc != null, optional = true) {
             if (oc == null) Action(stringResource(R.string.setup_action_install), "setup_install", idle) { setup.installEngine(Engine.OPENCODE) }
         }
-        if (oc != null) KeyEntry(stringResource(R.string.setup_add_provider_key), "setup_opencode_key", idle, stringResource(R.string.setup_provider_hint)) { provider, key ->
-            setup.openCodeKey(provider.orEmpty(), key)
+        if (oc != null) {
+            KeyEntry(stringResource(R.string.setup_add_provider_key), "setup_opencode_key", idle, stringResource(R.string.setup_provider_hint)) { provider, key ->
+                setup.openCodeKey(provider.orEmpty(), key)
+            }
+            CustomOpenAiSection(setup, idle)
         }
     }
     Text(stringResource(R.string.setup_pick_agent_note), Modifier.padding(start = 4.dp, top = 8.dp),
@@ -775,6 +801,208 @@ private fun KeyEntry(label: String, tag: String, enabled: Boolean, providerHint:
             TextButton({ open = false; key = "" }) { Text(stringResource(R.string.setup_cancel), color = P.muted) }
             Action(stringResource(R.string.setup_action_save), "setup_save", enabled && key.isNotBlank() && (providerHint == null || provider.isNotBlank()), primary = true) {
                 save(provider.takeIf { providerHint != null }, key); open = false; key = ""
+            }
+        }
+    }
+}
+
+/**
+ * Lets the owner connect any OpenAI-compatible API endpoint (base URL + optional API key) to OpenCode,
+ * fetch its available models via `GET /models`, pick a default model, and manage saved providers.
+ */
+@Composable
+private fun CustomOpenAiSection(setup: Setup, enabled: Boolean) {
+    val app = LocalContext.current.applicationContext as DroidApp
+    val providers by app.prefs.customProviders.collectAsState()
+    val scope = rememberCoroutineScope()
+
+    var open by rememberSaveable("custom_openai_open") { mutableStateOf(false) }
+    var editingId by rememberSaveable("custom_openai_editing") { mutableStateOf<String?>(null) }
+    var name by rememberSaveable("custom_openai_name") { mutableStateOf("") }
+    var baseUrl by rememberSaveable("custom_openai_url") { mutableStateOf("") }
+    var apiKey by remember("custom_openai_key") { mutableStateOf("") }
+    var fetchedModels by remember("custom_openai_models") { mutableStateOf<List<String>>(emptyList()) }
+    var selectedModel by remember("custom_openai_selected") { mutableStateOf("") }
+    var filter by remember("custom_openai_filter") { mutableStateOf("") }
+    var fetching by remember { mutableStateOf(false) }
+    var fetchError by remember { mutableStateOf<String?>(null) }
+    var fetchDone by remember { mutableStateOf(false) }
+
+    fun resetForm() {
+        open = false; editingId = null; name = ""; baseUrl = ""; apiKey = ""
+        fetchedModels = emptyList(); selectedModel = ""; filter = ""; fetchError = null; fetchDone = false
+    }
+
+    fun startEdit(p: CustomProvider) {
+        editingId = p.id; name = p.name; baseUrl = p.baseUrl; apiKey = ""
+        fetchedModels = p.models; selectedModel = p.models.firstOrNull().orEmpty()
+        filter = ""; fetchError = null; fetchDone = p.models.isNotEmpty(); open = true
+    }
+
+    @Composable
+    fun field(value: String, hint: String, tag: String, secret: Boolean = false, set: (String) -> Unit) =
+        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(P.bg).border(1.dp, P.hairline, RoundedCornerShape(12.dp)).padding(14.dp)) {
+            if (value.isEmpty()) Text(hint, style = MaterialTheme.typography.bodyLarge, color = P.muted)
+            BasicTextField(
+                value, set, Modifier.fillMaxWidth().testTag(tag), singleLine = true,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = P.text), cursorBrush = SolidColor(P.text),
+                visualTransformation = if (secret) androidx.compose.ui.text.input.PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+                keyboardOptions = if (secret) androidx.compose.foundation.text.KeyboardOptions(
+                    autoCorrectEnabled = false, keyboardType = androidx.compose.ui.text.input.KeyboardType.Password
+                ) else androidx.compose.foundation.text.KeyboardOptions(autoCorrectEnabled = false),
+            )
+        }
+
+    // List of already-saved custom providers
+    if (providers.isNotEmpty()) {
+        Column(Modifier.fillMaxWidth().padding(start = 54.dp, end = 16.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            providers.forEach { p ->
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(P.bg)
+                        .border(1.dp, P.hairline, RoundedCornerShape(14.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    Text(p.name, style = MaterialTheme.typography.titleSmall, color = P.text)
+                    Text(p.baseUrl, style = MaterialTheme.typography.bodySmall, color = P.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            stringResource(R.string.setup_provider_models_count, p.models.size),
+                            Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = P.muted,
+                        )
+                        TextButton({ setup.refreshOpenAiProviderModels(p) }, enabled = enabled) {
+                            Text(stringResource(R.string.setup_provider_refresh), color = P.text, style = MaterialTheme.typography.bodySmall)
+                        }
+                        TextButton({ startEdit(p) }, enabled = enabled) {
+                            Text(stringResource(R.string.setup_provider_edit), color = P.text, style = MaterialTheme.typography.bodySmall)
+                        }
+                        TextButton({ setup.removeOpenAiProvider(p.id) }, enabled = enabled) {
+                            Text(stringResource(R.string.setup_provider_remove), color = P.muted, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (!open) {
+        TextButton({ open = true }, Modifier.padding(start = 54.dp, bottom = 4.dp).testTag("setup_openai_compat"), enabled = enabled) {
+            Text(stringResource(R.string.setup_add_openai_compat), color = P.muted, style = MaterialTheme.typography.bodySmall)
+        }
+        return
+    }
+
+    Column(Modifier.fillMaxWidth().padding(start = 54.dp, end = 16.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Quick preset chips
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            PROVIDER_PRESETS.forEach { preset ->
+                val picked = normalizeBaseUrl(baseUrl) == preset.baseUrl
+                Text(
+                    preset.name,
+                    Modifier.clip(RoundedCornerShape(50))
+                        .background(if (picked) Lavender else P.bg)
+                        .border(1.dp, if (picked) Ring else P.hairline, RoundedCornerShape(50))
+                        .clickable {
+                            name = preset.name
+                            baseUrl = preset.baseUrl
+                            fetchError = null
+                        }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = P.text,
+                )
+            }
+        }
+
+        field(name, stringResource(R.string.setup_provider_name_hint), "setup_compat_name") { name = it }
+        field(baseUrl, stringResource(R.string.setup_base_url_hint), "setup_compat_url") { baseUrl = it; fetchError = null }
+        field(
+            apiKey,
+            stringResource(if (editingId != null) R.string.setup_api_key_keep_hint else R.string.setup_api_key_optional_hint),
+            "setup_compat_key",
+            secret = true,
+        ) { apiKey = it }
+
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Action(
+                stringResource(if (fetching) R.string.setup_fetching_models else R.string.setup_fetch_models),
+                "setup_compat_fetch",
+                enabled && !fetching && baseUrl.isNotBlank(),
+            ) {
+                fetching = true; fetchError = null; fetchDone = false
+                val reqUrl = baseUrl
+                val reqKey = apiKey
+                scope.launch {
+                    val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching { fetchOpenAiModels(reqUrl, reqKey) }
+                    }
+                    fetching = false
+                    fetchDone = true
+                    result.onSuccess { (resolvedBase, models) ->
+                        baseUrl = resolvedBase
+                        fetchedModels = models
+                        if (selectedModel.isEmpty() || selectedModel !in models) {
+                            selectedModel = models.firstOrNull().orEmpty()
+                        }
+                    }.onFailure { e ->
+                        fetchError = e.message ?: e.toString()
+                    }
+                }
+            }
+            if (fetchDone && fetchError == null) {
+                Text(
+                    if (fetchedModels.isNotEmpty()) stringResource(R.string.setup_models_fetched, fetchedModels.size)
+                    else stringResource(R.string.setup_no_models_found),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = P.muted,
+                )
+            }
+        }
+
+        if (fetchError != null) {
+            Text(fetchError.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+
+        if (fetchedModels.isNotEmpty()) {
+            if (fetchedModels.size > 6) {
+                field(filter, stringResource(R.string.setup_search_models_hint), "setup_compat_filter") { filter = it }
+            }
+            val visible = if (filter.isBlank()) fetchedModels else fetchedModels.filter { it.contains(filter.trim(), ignoreCase = true) }
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 180.dp).clip(RoundedCornerShape(12.dp))
+                    .background(P.bg).border(1.dp, P.hairline, RoundedCornerShape(12.dp))
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                visible.take(60).forEach { m ->
+                    val on = m == selectedModel
+                    Row(
+                        Modifier.fillMaxWidth().background(if (on) Lavender else P.bg)
+                            .clickable { selectedModel = m }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(m, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = P.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (on) Icon(painterResource(R.drawable.ic_check), null, Modifier.size(16.dp), tint = P.text)
+                    }
+                }
+            }
+        }
+
+        val canSave = enabled && !fetching && baseUrl.isNotBlank() && (editingId != null || name.isNotBlank())
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+            TextButton(::resetForm) { Text(stringResource(R.string.setup_cancel), color = P.muted) }
+            Action(stringResource(R.string.setup_action_save), "setup_compat_save", canSave, primary = true) {
+                val id = editingId ?: slugifyProviderId(name)
+                setup.saveOpenAiProvider(
+                    id = id,
+                    name = name,
+                    baseUrl = baseUrl,
+                    apiKey = apiKey,
+                    models = fetchedModels,
+                    selectedModel = selectedModel.takeIf { it.isNotEmpty() },
+                )
+                resetForm()
             }
         }
     }

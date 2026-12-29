@@ -329,10 +329,21 @@
     <string name="setup_use_adb_instead">Use Wireless debugging instead of root</string>
     <!-- Small text button. -->
     <string name="setup_use_root_instead">Use root instead</string>
+    <!-- Shizuku integration -->
+    <string name="setup_shizuku_connected">Connected via Shizuku</string>
+    <string name="setup_shizuku_ready">Shizuku is running — connect with one tap, no Wi-Fi pairing needed.</string>
+    <string name="setup_shizuku_connect">Connect with Shizuku</string>
+    <string name="setup_shizuku_open">Open Shizuku</string>
+    <string name="setup_shizuku_action">Shizuku</string>
+    <string name="setup_use_wireless_instead">Use Wireless debugging instead</string>
     <!-- Heading: Codex and OpenCode. -->
     <string name="setup_other_agents">Other agents</string>
     <!-- Under Codex. Keep "MB". -->
     <string name="setup_codex_detail">OpenAI\'s coding agent, about 120 MB. Sign in with ChatGPT or an API key.</string>
+    <!-- Under Codex when codex-code-mode-host is missing. -->
+    <string name="setup_codex_missing_helper">Missing command helper (codex-code-mode-host). Tap Repair to install it.</string>
+    <!-- Button to repair a missing helper binary. -->
+    <string name="setup_action_repair">Repair</string>
     <!-- Small text button. -->
     <string name="setup_use_openai_key">Use an OpenAI API key instead</string>
     <!-- Under OpenCode. Keep "MB". -->
@@ -341,6 +352,26 @@
     <string name="setup_add_provider_key">Add a provider API key</string>
     <!-- Hint in an empty text field. Keep the four provider ids. -->
     <string name="setup_provider_hint">Provider (anthropic, openai, google, openrouter)</string>
+    <!-- OpenAI-compatible custom provider setup -->
+    <string name="setup_add_openai_compat">Add OpenAI-compatible provider</string>
+    <string name="setup_provider_name_hint">Provider name (e.g. OpenRouter)</string>
+    <string name="setup_base_url_hint">Base URL (e.g. https://api.example.com/v1)</string>
+    <string name="setup_api_key_optional_hint">API key (optional for local servers)</string>
+    <string name="setup_api_key_keep_hint">API key (leave blank to keep current)</string>
+    <string name="setup_fetch_models">Fetch models</string>
+    <string name="setup_fetching_models">Fetching…</string>
+    <string name="setup_search_models_hint">Filter models…</string>
+    <string name="setup_models_fetched">%1$d models found</string>
+    <string name="setup_no_models_found">No models returned. You can still save and enter a model name manually.</string>
+    <string name="setup_provider_models_count">%1$d models</string>
+    <string name="setup_provider_refresh">Refresh</string>
+    <string name="setup_provider_edit">Edit</string>
+    <string name="setup_provider_remove">Remove</string>
+    <string name="setup_busy_saving_provider">Saving provider…</string>
+    <string name="setup_busy_removing_provider">Removing provider…</string>
+    <string name="setup_busy_fetching_models">Fetching models…</string>
+    <string name="setup_err_invalid_base_url">Enter a valid http:// or https:// base URL.</string>
+    <string name="setup_err_provider_not_saved">Could not save the provider configuration.</string>
     <string name="setup_pick_agent_note">Pick the agent for new chats in Settings. A chat keeps the agent it started with.</string>
     <!-- Content description of a tick mark. -->
     <string name="setup_done">Done</string>

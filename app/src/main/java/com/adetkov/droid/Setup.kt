@@ -52,10 +52,11 @@ private val OTHERS = listOf(Engine.CODEX, Engine.OPENCODE)
  * An engine besides Claude Code: installed in the chroot, usable (signed in, or needing no sign-in), and what its check
  * said: Codex's own [line] ("Logged in using ChatGPT"), or how many provider [keys] OpenCode has.
  */
-data class EngineStatus(val installed: Boolean = false, val signedIn: Boolean = false, val line: String? = null, val keys: Int? = null) {
+data class EngineStatus(val installed: Boolean = false, val signedIn: Boolean = false, val line: String? = null, val keys: Int? = null, val missingHelper: Boolean = false) {
     /** What the UI says of it, in the owner's language. */
     val detail: String get() = when {
         !installed -> str(R.string.setup_engine_not_installed)
+        missingHelper -> str(R.string.setup_codex_missing_helper)
         !signedIn -> str(R.string.setup_engine_sign_in_needed)
         line != null -> line
         keys == null -> str(R.string.setup_engine_signed_in)
@@ -92,6 +93,10 @@ data class SetupState(
     val access: Access = Access.ROOT,
     /** Without root: paired with this phone's Wireless debugging. */
     val paired: Boolean = false,
+    /** Without root: Shizuku app is installed, running, and granted permission. */
+    val shizukuInstalled: Boolean = false,
+    val shizukuRunning: Boolean = false,
+    val shizukuGranted: Boolean = false,
     /** Without root: Droid's helper is running (see AdbHelper). */
     val helper: Boolean = false,
     /** Without root: why the helper isn't running, for the user, or null. */
@@ -155,6 +160,8 @@ data class SetupState(
      * take a chat and another can. Until a check has reached the Linux, what is known may be out of date: the pick stands.
      */
     fun engineFor(picked: Engine) = if (!linuxChecked || usable(picked)) picked else Engine.entries.firstOrNull(::usable) ?: picked
+    /** Shizuku is running and Droid has its permission. */
+    val shizukuReady get() = shizukuRunning && shizukuGranted
     /** Droid can run commands in Android: root, or its helper. */
     val connected get() = if (access == Access.ROOT) root else helper
     val ready get() = isEmulator || (connected && installed && readyEngine != null)
@@ -182,7 +189,8 @@ class Setup(private val app: DroidApp) {
         email = prefs.getString("email", null), plan = prefs.getString("plan", null), engine = app.prefs.engine.value, voice = app.speech.installed,
         others = OTHERS.filter { prefs.contains("${it.id}.installed") }.associateWith {
             EngineStatus(prefs.getBoolean("${it.id}.installed", false), prefs.getBoolean("${it.id}.signedIn", false),
-                prefs.getString("${it.id}.line", null), prefs.getInt("${it.id}.keys", -1).takeIf { k -> k >= 0 })
+                prefs.getString("${it.id}.line", null), prefs.getInt("${it.id}.keys", -1).takeIf { k -> k >= 0 },
+                prefs.getBoolean("${it.id}.missingHelper", false))
         },
     ))
     private val host get() = app.host
@@ -244,6 +252,24 @@ class Setup(private val app: DroidApp) {
 
     /** Starts Droid's helper now (phones without root), e.g. after the phone restarted while away from Wi-Fi. */
     fun startHelper() = step(R.string.setup_busy_helper) { check(ask = true) }
+
+    /**
+     * Connects Droid via Shizuku (no Wi-Fi or Wireless debugging pairing needed): requests Shizuku permission
+     * if needed, then starts Droid's helper immediately. Opens the Shizuku app if Shizuku isn't running yet.
+     */
+    fun connectShizuku() {
+        if (!ShizukuHelper.isRunning()) {
+            ShizukuHelper.openApp(app)
+            return
+        }
+        if (ShizukuHelper.isGranted()) {
+            startHelper()
+            return
+        }
+        ShizukuHelper.requestPermission { granted ->
+            if (granted) startHelper() else refresh()
+        }
+    }
 
     /**
      * Switches between root and Wireless debugging (the shell user, proot). Each has its own Linux, sign-in and chat
@@ -365,6 +391,67 @@ class Setup(private val app: DroidApp) {
         if (!Regex("[a-z0-9][a-z0-9._-]{0,40}").matches(id)) throw IOException(str(R.string.setup_err_provider_id))
         val r = run("${host.base}/enter.sh python3 -I -c '$SAVE_KEY' $id", stdin = key.trim() + "\n")
         if (r.code != 0) throw r.out.lines().lastOrNull { it.isNotBlank() }?.let(::IOException) ?: IOException(str(R.string.setup_err_key_not_saved))
+        check()
+    }
+
+    /**
+     * Saves an OpenAI-compatible custom provider into OpenCode's `opencode.json` (endpoint + models) and `auth.json`
+     * (API key, mode 600). Leaving [apiKey] blank keeps an existing saved key, or stores `"no-key"` for a new local server.
+     */
+    fun saveOpenAiProvider(
+        id: String,
+        name: String,
+        baseUrl: String,
+        apiKey: String,
+        models: List<String>,
+        selectedModel: String? = null,
+    ) = step(R.string.setup_busy_saving_provider) {
+        val cleanId = slugifyProviderId(id.ifBlank { name })
+        if (!isValidProviderId(cleanId)) throw IOException(str(R.string.setup_err_provider_id))
+        val cleanBase = normalizeBaseUrl(baseUrl)
+        if (!isValidBaseUrl(cleanBase)) throw IOException(str(R.string.setup_err_invalid_base_url))
+        val cleanName = name.trim().ifBlank { cleanId }
+        val cleanModels = models.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val payload = JSONObject()
+            .put("id", cleanId)
+            .put("name", cleanName)
+            .put("baseUrl", cleanBase)
+            .put("apiKey", apiKey.trim())
+            .put("models", org.json.JSONArray(cleanModels))
+            .toString()
+        val r = run("${host.base}/enter.sh python3 -I -c '$SAVE_CUSTOM_PROVIDER'", stdin = payload + "\n")
+        if (r.code != 0) throw r.out.lines().lastOrNull { it.isNotBlank() }?.let(::IOException) ?: IOException(str(R.string.setup_err_provider_not_saved))
+        app.prefs.setCustomProvider(CustomProvider(cleanId, cleanName, cleanBase, cleanModels))
+        val picked = selectedModel?.trim()?.takeIf { it.isNotEmpty() } ?: cleanModels.firstOrNull()?.takeIf { app.prefs.model(Engine.OPENCODE).isEmpty() }
+        if (picked != null) app.prefs.setModel(Engine.OPENCODE, "$cleanId/$picked")
+        check()
+    }
+
+    /** Removes a custom OpenAI-compatible provider from OpenCode's config, auth.json, and Prefs. */
+    fun removeOpenAiProvider(id: String) = step(R.string.setup_busy_removing_provider) {
+        val cleanId = id.trim().lowercase()
+        if (!isValidProviderId(cleanId)) throw IOException(str(R.string.setup_err_provider_id))
+        run("${host.base}/enter.sh python3 -I -c '$REMOVE_CUSTOM_PROVIDER' $cleanId")
+        app.prefs.removeCustomProvider(cleanId)
+        if (app.prefs.model(Engine.OPENCODE).startsWith("$cleanId/")) app.prefs.setModel(Engine.OPENCODE, "")
+        check()
+    }
+
+    /** Fetches fresh models for an existing custom provider using its saved API key from OpenCode's auth.json. */
+    fun refreshOpenAiProviderModels(provider: CustomProvider) = step(R.string.setup_busy_fetching_models) {
+        val keyRes = probe("${host.base}/enter.sh python3 -I -c '$READ_PROVIDER_KEY' ${provider.id}")
+        val savedKey = if (keyRes.code == 0) keyRes.out.trim().takeUnless { it == "no-key" }.orEmpty() else ""
+        val (resolvedBase, models) = fetchOpenAiModels(provider.baseUrl, savedKey)
+        val payload = JSONObject()
+            .put("id", provider.id)
+            .put("name", provider.name)
+            .put("baseUrl", resolvedBase)
+            .put("apiKey", "")
+            .put("models", org.json.JSONArray(models))
+            .toString()
+        val r = run("${host.base}/enter.sh python3 -I -c '$SAVE_CUSTOM_PROVIDER'", stdin = payload + "\n")
+        if (r.code != 0) throw r.out.lines().lastOrNull { it.isNotBlank() }?.let(::IOException) ?: IOException(str(R.string.setup_err_provider_not_saved))
+        app.prefs.setCustomProvider(provider.copy(baseUrl = resolvedBase, models = models))
         check()
     }
 
@@ -664,11 +751,13 @@ class Setup(private val app: DroidApp) {
         val out = HashMap<Engine, EngineStatus>()
         for (e in OTHERS) when (probe("test -x $bin/${e.id}").code) {
             0 -> out[e] = if (e == Engine.CODEX) {
+                val missingHelper = probe("test -x $bin/codex-code-mode-host").code == 1
                 val r = probe("${host.base}/enter.sh codex login status")
                 val ok = r.code == 0
                 // Only Codex saying so is a sign-out; a check that failed otherwise keeps what the last one found.
-                last[e]?.takeIf { !ok && "not logged in" !in stripAnsi(r.out).lowercase() }
+                val base = last[e]?.takeIf { !ok && "not logged in" !in stripAnsi(r.out).lowercase() }
                     ?: EngineStatus(true, ok, if (ok) stripAnsi(r.out).lines().firstOrNull { it.isNotBlank() }?.trim() else null)
+                base.copy(missingHelper = missingHelper)
             } else {
                 // OpenCode runs on its free models with no key, so it's usable either way; keys add providers.
                 val n = Regex("(\\d+) credential").find(stripAnsi(probe("${host.base}/enter.sh opencode auth list").out))?.groupValues?.get(1)?.toIntOrNull() ?: 0
@@ -695,9 +784,17 @@ class Setup(private val app: DroidApp) {
         // which Setup notices on coming back from it.
         val su = root || System.getenv("PATH").orEmpty().split(':').any { File(it, "su").canExecute() }
         val access = savedAccess ?: (if (root) Access.ROOT else Access.ADB).also { a -> prefs.edit { putString("access", a.name) } }
-        state.update { it.copy(root = root, su = su, access = access, paired = app.adb.paired) }
+        val shizukuInstalled = ShizukuHelper.isInstalled(app)
+        val shizukuRunning = ShizukuHelper.isRunning()
+        val shizukuGranted = ShizukuHelper.isGranted()
+        state.update {
+            it.copy(
+                root = root, su = su, access = access, paired = app.adb.paired,
+                shizukuInstalled = shizukuInstalled, shizukuRunning = shizukuRunning, shizukuGranted = shizukuGranted,
+            )
+        }
         var helperError: String? = null
-        val helper = access == Access.ADB && app.adb.paired && try {
+        val helper = access == Access.ADB && (app.adb.paired || shizukuGranted) && try {
             app.adb.ensure(update = true, ask = ask); true  // (one from before an app update is replaced once it's idle)
         } catch (e: Exception) {  // a damaged key or a revoked permission too: the helper is what's missing
             helperError = e.message ?: e.toString()
@@ -710,7 +807,9 @@ class Setup(private val app: DroidApp) {
         // user that until a setting in Developer options allows it: ask again on each check, so it's there once it does.
         val secureSettings = !helper || app.adb.canToggle || probe(app.adb.grantCommand).let { app.adb.canToggle }
         val reached = { s: SetupState ->
-            s.copy(checked = true, root = root, su = su, access = access, paired = app.adb.paired, helper = helper, helperError = helperError,
+            s.copy(checked = true, root = root, su = su, access = access, paired = app.adb.paired,
+                shizukuInstalled = shizukuInstalled, shizukuRunning = shizukuRunning, shizukuGranted = shizukuGranted,
+                helper = helper, helperError = helperError,
                 secureSettings = secureSettings, voice = app.speech.installed, voiceMissing = if (app.speech.installed) app.speech.missingMb() else 0, voiceMatch = app.voiceMatch.installed, assistant = assistant,
                 engine = app.prefs.engine.value)
         }
@@ -762,9 +861,10 @@ class Setup(private val app: DroidApp) {
     /** Keeps what a check found of the other agents for the next process, which needs it before its first check. */
     private fun SharedPreferences.Editor.putOthers(others: Map<Engine, EngineStatus>) = OTHERS.forEach { e ->
         val s = others[e]
-        listOf("installed", "signedIn", "line", "keys", "detail").forEach { remove("${e.id}.$it") }  // ("detail": English, from before)
+        listOf("installed", "signedIn", "line", "keys", "detail", "missingHelper").forEach { remove("${e.id}.$it") }  // ("detail": English, from before)
         if (s != null) {
             putBoolean("${e.id}.installed", s.installed); putBoolean("${e.id}.signedIn", s.signedIn)
+            putBoolean("${e.id}.missingHelper", s.missingHelper)
             s.line?.let { putString("${e.id}.line", it) }; s.keys?.let { putInt("${e.id}.keys", it) }
         }
     }
@@ -974,6 +1074,102 @@ fd = os.open(p + '.new', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, 'w') as f:
     json.dump(d, f)
 os.replace(p + '.new', p)
+""".trimIndent().replace("'", "\"")
+
+/** Saves a custom OpenAI-compatible provider into OpenCode's opencode.json and its key into auth.json (mode 600). */
+private val SAVE_CUSTOM_PROVIDER = """
+import json, os, sys
+req = json.loads(sys.stdin.readline())
+pid = req["id"]
+name = req.get("name") or pid
+base_url = req["baseUrl"]
+api_key = (req.get("apiKey") or "").strip()
+models = req.get("models") or []
+
+cp = os.path.expanduser("~/.config/opencode/opencode.json")
+os.makedirs(os.path.dirname(cp), exist_ok=True)
+try:
+    cfg = json.load(open(cp))
+    if not isinstance(cfg, dict):
+        cfg = {}
+except Exception:
+    cfg = {}
+cfg.setdefault("${'$'}schema", "https://opencode.ai/config.json")
+provs = cfg.setdefault("provider", {})
+if not isinstance(provs, dict):
+    provs = {}
+    cfg["provider"] = provs
+entry = provs.get(pid) if isinstance(provs.get(pid), dict) else {}
+entry["npm"] = "@ai-sdk/openai-compatible"
+entry["name"] = name
+opts = entry.get("options") if isinstance(entry.get("options"), dict) else {}
+opts["baseURL"] = base_url
+entry["options"] = opts
+if models:
+    entry["models"] = {m: {"name": m} for m in models}
+elif "models" not in entry:
+    entry["models"] = {}
+provs[pid] = entry
+fd = os.open(cp + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f:
+    json.dump(cfg, f, indent=2)
+os.replace(cp + ".new", cp)
+
+ap = os.path.expanduser("~/.local/share/opencode/auth.json")
+os.makedirs(os.path.dirname(ap), exist_ok=True)
+try:
+    auth = json.load(open(ap))
+    if not isinstance(auth, dict):
+        auth = {}
+except Exception:
+    auth = {}
+if api_key:
+    auth[pid] = {"type": "api", "key": api_key}
+elif pid not in auth:
+    auth[pid] = {"type": "api", "key": "no-key"}
+fd = os.open(ap + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f:
+    json.dump(auth, f)
+os.replace(ap + ".new", ap)
+""".trimIndent().replace("'", "\"")
+
+/** Removes a custom provider from OpenCode's opencode.json and auth.json. */
+private val REMOVE_CUSTOM_PROVIDER = """
+import json, os, sys
+pid = sys.argv[1]
+cp = os.path.expanduser("~/.config/opencode/opencode.json")
+try:
+    cfg = json.load(open(cp))
+    if isinstance(cfg, dict) and isinstance(cfg.get("provider"), dict) and pid in cfg["provider"]:
+        del cfg["provider"][pid]
+        fd = os.open(cp + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(cfg, f, indent=2)
+        os.replace(cp + ".new", cp)
+except Exception:
+    pass
+ap = os.path.expanduser("~/.local/share/opencode/auth.json")
+try:
+    auth = json.load(open(ap))
+    if isinstance(auth, dict) and pid in auth:
+        del auth[pid]
+        fd = os.open(ap + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(auth, f)
+        os.replace(ap + ".new", ap)
+except Exception:
+    pass
+""".trimIndent().replace("'", "\"")
+
+/** Prints the saved API key for provider argv[1] from OpenCode's auth.json. */
+private val READ_PROVIDER_KEY = """
+import json, os, sys
+ap = os.path.expanduser("~/.local/share/opencode/auth.json")
+try:
+    d = json.load(open(ap))
+    print((d.get(sys.argv[1]) or {}).get("key") or "")
+except Exception:
+    print("")
 """.trimIndent().replace("'", "\"")
 
 /** curl's exit codes for a network that failed it (couldn't resolve or connect, timed out, TLS, nothing or a broken reply). */

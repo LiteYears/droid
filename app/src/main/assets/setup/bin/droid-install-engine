@@ -43,15 +43,50 @@ esac
 REL=$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest")
 TAG=$(echo "$REL" | jq -r .tag_name)
 VERSION=${TAG#rust-v}; VERSION=${VERSION#v}
-URL=$(echo "$REL" | jq -r --arg n "$ASSET" '.assets[] | select(.name==$n) | .browser_download_url')
-SHA=$(echo "$REL" | jq -r --arg n "$ASSET" '.assets[] | select(.name==$n) | .digest' | sed 's/^sha256://')
-[ -n "$URL" ] && [ -n "$SHA" ] || { echo "No $ASSET in $REPO's latest release ($TAG)" >&2; exit 1; }
+
+# Download, verify SHA-256, extract, and atomically install one binary asset from $REL.
+install_asset() {
+  local asset=$1 bin=$2 name=$3 url sha
+  url=$(echo "$REL" | jq -r --arg n "$asset" '.assets[] | select(.name==$n) | .browser_download_url')
+  sha=$(echo "$REL" | jq -r --arg n "$asset" '.assets[] | select(.name==$n) | .digest' | sed 's/^sha256://')
+  [ -n "$url" ] && [ -n "$sha" ] || { echo "No $asset in $REPO's latest release ($TAG)" >&2; exit 1; }
+  rm -rf "$T/extract" "$T/a.tgz" && mkdir -p "$T/extract"
+  curl -fsSL --retry 3 -o "$T/a.tgz" "$url" & watch "$T/a.tgz" $!; wait $!
+  [ "$(sha256sum "$T/a.tgz" | cut -d' ' -f1)" = "$sha" ] || { echo "$asset is corrupt (checksum mismatch)" >&2; exit 1; }
+  tar -xzf "$T/a.tgz" -C "$T/extract"
+  [ -f "$T/extract/$bin" ] || { echo "$bin not in $asset" >&2; exit 1; }
+  install -m 755 "$T/extract/$bin" "$DEST/$name.new" && mv "$DEST/$name.new" "$DEST/$name"  # rename: a running task keeps its copy
+}
+
+HOST_NEEDED=0
+if [ "$ENGINE" = codex ]; then
+  HOST_ASSET="codex-code-mode-host-$TRIPLE-unknown-linux-musl.tar.gz"
+  HOST_BIN="codex-code-mode-host-$TRIPLE-unknown-linux-musl"
+  HOST_NAME=codex-code-mode-host
+  # Only require the companion helper if this release publishes it.
+  if echo "$REL" | jq -e --arg n "$HOST_ASSET" '.assets[] | select(.name==$n)' >/dev/null; then
+    HOST_NEEDED=1
+  fi
+fi
+
+UP_TO_DATE=0
 if [ -x "$DEST/$NAME" ] && "$DEST/$NAME" --version 2>/dev/null | grep -qF "$VERSION"; then
+  UP_TO_DATE=1
+fi
+HOST_OK=1
+if [ "$HOST_NEEDED" = 1 ] && [ ! -x "$DEST/$HOST_NAME" ]; then
+  HOST_OK=0
+fi
+
+if [ "$UP_TO_DATE" = 1 ] && [ "$HOST_OK" = 1 ]; then
   echo "$NAME $VERSION is up to date"; exit 0
 fi
-curl -fsSL --retry 3 -o "$T/a.tgz" "$URL" & watch "$T/a.tgz" $!; wait $!
-[ "$(sha256sum "$T/a.tgz" | cut -d' ' -f1)" = "$SHA" ] || { echo "$ASSET is corrupt (checksum mismatch)" >&2; exit 1; }
-tar -xzf "$T/a.tgz" -C "$T"
-[ -f "$T/$BIN" ] || { echo "$BIN not in $ASSET" >&2; exit 1; }
-install -m 755 "$T/$BIN" "$DEST/$NAME.new" && mv "$DEST/$NAME.new" "$DEST/$NAME"  # rename: a running task keeps its copy
-echo "Installed $NAME $VERSION"
+
+if [ "$UP_TO_DATE" = 0 ]; then
+  install_asset "$ASSET" "$BIN" "$NAME"
+  echo "Installed $NAME $VERSION"
+fi
+if [ "$HOST_NEEDED" = 1 ] && { [ "$UP_TO_DATE" = 0 ] || [ "$HOST_OK" = 0 ]; }; then
+  install_asset "$HOST_ASSET" "$HOST_BIN" "$HOST_NAME"
+  echo "Installed $HOST_NAME $VERSION"
+fi

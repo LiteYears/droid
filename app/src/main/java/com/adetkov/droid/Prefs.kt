@@ -72,6 +72,18 @@ class Prefs(private val ctx: Context) {
         commands.value = commands.value + (e to names); sp.edit { putString("commands_${e.id}", names.joinToString("\n")) }
     }
     private fun modelKey(e: Engine) = if (e == Engine.CLAUDE) "model" else "model_${e.id}"
+    /** User-configured OpenAI-compatible providers for OpenCode (API keys stay in OpenCode's auth.json). */
+    val customProviders = MutableStateFlow(decodeCustomProviders(sp.getString("custom_providers", null)))
+    fun setCustomProvider(p: CustomProvider) {
+        val next = customProviders.value.filterNot { it.id == p.id } + p
+        customProviders.value = next
+        sp.edit { putString("custom_providers", encodeCustomProviders(next)) }
+    }
+    fun removeCustomProvider(id: String) {
+        val next = customProviders.value.filterNot { it.id == id }
+        customProviders.value = next
+        sp.edit { putString("custom_providers", encodeCustomProviders(next)) }
+    }
     fun setSpeakReplies(v: Boolean) { speakReplies.value = v; sp.edit { putBoolean("speak", v) } }
     fun setHomePage(v: Boolean) { homePage.value = v; sp.edit { putBoolean("home_page", v) } }
     fun setProtectDev(v: Boolean) { protectDev.value = v; sp.edit { putBoolean("protect_dev", v) } }

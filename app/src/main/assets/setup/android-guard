@@ -75,7 +75,13 @@ case "$me" in
     case "$1" in start | start-activity)
       has --display "$@" || {
         _s=$1; shift
-        has --task "$@" || { _w=$(window "$@"); [ -z "$_w" ] || set -- --task "$_w" "$@"; }
+        _w=
+        has --task "$@" || _w=$(window "$@")
+        if [ -n "$_w" ]; then
+          real am "$_s" --display "$DROID_DISPLAY" --task "$_w" "$@" && exit 0
+          real am "$_s" --display "$DROID_DISPLAY" "$@"
+          exit $?
+        fi
         set -- "$_s" --display "$DROID_DISPLAY" "$@"
       } ;;
     esac

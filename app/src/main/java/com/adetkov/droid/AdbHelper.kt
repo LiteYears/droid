@@ -63,10 +63,48 @@ class AdbHelper(private val app: Context) {
     fun ensure(update: Boolean = false, ask: Boolean = false): BridgeClient {
         val old = saved()
         val ping = old?.ping()
-        if (old == null || ping == null) return start(ask)
+        if (old == null || ping == null) return startBest(ask)
         if (!update || ping.apk == apk || ping.active > 0) return old
-        return try { start(ask).also { old.quit() } } catch (_: IOException) { old }
+        return try { startBest(ask).also { old.quit() } } catch (_: IOException) { old }
     }
+
+    /** Prefers Shizuku when running and granted; falls back to Wireless debugging otherwise. */
+    private fun startBest(ask: Boolean): BridgeClient {
+        if (ShizukuHelper.isAvailable()) {
+            try {
+                return startViaShizuku()
+            } catch (e: Exception) {
+                Log.w(TAG, "Shizuku bridge start failed, falling back to Wireless debugging", e)
+                if (!paired) throw IOException("Shizuku failed to start helper: ${e.message ?: e}", e)
+            }
+        }
+        return start(ask)
+    }
+
+    /** Starts the Bridge process through Shizuku (shell UID 2000) without Wi-Fi or pairing. */
+    private fun startViaShizuku(): BridgeClient {
+        val token = randomHex()
+        val cmd = "$grantCommand 2>/dev/null; " +
+            "L=$SHELL_BASE/bridge.log; mkdir -p $SHELL_BASE && chmod 700 $SHELL_BASE && rm -f \$L && cd / || exit 1; " +
+            "DROID_TOKEN=$token CLASSPATH='$apk' setsid nohup app_process / com.adetkov.droid.Bridge > \$L 2>&1 < /dev/null & pid=\$!; " +
+            "for i in \$(seq 300); do grep -q '^port=' \$L && break; sleep 0.1; done; " +
+            "grep -q '^port=' \$L || kill \$pid; cat \$L"
+        val (_, out) = ShizukuHelper.execShell(cmd, timeoutS = 45)
+        val bridgePort = Regex("(?m)^port=(\\d+)").find(out)?.groupValues?.get(1)?.toInt()
+            ?: throw HelperException(R.string.setup_problem_did_not_start, out.takeLast(800))
+        val client = BridgeClient(bridgePort, token)
+        Thread.sleep(600)
+        if (client.ping() == null) {
+            client.quit()
+            throw HelperException(R.string.setup_problem_stopped)
+        }
+        prefs.edit { putInt(PORT, client.port); putString(TOKEN, client.token); putBoolean(VIA_SHIZUKU, true); remove(UNTRUSTED) }
+        Log.i(TAG, "helper started via Shizuku on port ${client.port}")
+        return client
+    }
+
+    /** Whether the current helper was started via Shizuku. */
+    val startedViaShizuku: Boolean get() = prefs.getBoolean(VIA_SHIZUKU, false)
 
     /** Pairs with the pairing code Settings shows, the pairing service on [port] (found by [Discovery.PAIRING]). */
     fun pair(port: Int, code: String) {
@@ -106,7 +144,9 @@ class AdbHelper(private val app: Context) {
                 // On a Wi-Fi it doesn't trust yet, Android asks whether to allow Wireless debugging, and after a restart
                 // nobody may be there to answer: ask once per Wi-Fi connection, and again only when the owner taps Start.
                 if (!ask && wifiConnection() == prefs.getString(UNTRUSTED, null)) throw HelperException(R.string.setup_problem_untrusted_wifi)
-                Settings.Global.putInt(cr, DevSettings.ADB_WIFI, 1)
+                if (!runCatching { Settings.Global.putInt(cr, DevSettings.ADB_WIFI, 1) }.isSuccess) {
+                    throw HelperException(R.string.setup_problem_turn_on)
+                }
                 turnedOn = true
                 port = found.poll(20, java.util.concurrent.TimeUnit.SECONDS)
                 if (port == null) {
@@ -136,7 +176,7 @@ class AdbHelper(private val app: Context) {
         } finally {
             discovery.stop()
             // Leave Wireless debugging as it was: the helper doesn't need it once started, as long as adbd keeps running.
-            if (turnedOn) Settings.Global.putInt(cr, DevSettings.ADB_WIFI, 0)
+            if (turnedOn) runCatching { Settings.Global.putInt(cr, DevSettings.ADB_WIFI, 0) }
         }
         // Had adbd stopped or restarted (Wireless debugging going off, USB debugging coming on), it would have taken the
         // helper with it: check it's still there, and if it doesn't answer, that it's gone, so retries don't add helpers.
@@ -145,7 +185,7 @@ class AdbHelper(private val app: Context) {
             client.quit()
             throw HelperException(R.string.setup_problem_stopped)
         }
-        prefs.edit { putInt(PORT, client.port); putString(TOKEN, client.token); remove(UNTRUSTED) }
+        prefs.edit { putInt(PORT, client.port); putString(TOKEN, client.token); putBoolean(VIA_SHIZUKU, false); remove(UNTRUSTED) }
         Log.i(TAG, "helper started on port ${client.port}")
         return client
     }
@@ -216,6 +256,7 @@ class AdbHelper(private val app: Context) {
         private const val SERVER = "server"
         private const val PORT = "port"
         private const val TOKEN = "token"
+        private const val VIA_SHIZUKU = "via_shizuku"
         /** The Wi-Fi connection ([wifiConnection]) where Android last asked about Wireless debugging and nobody allowed it. */
         private const val UNTRUSTED = "untrusted"
         /** How long an announcement Wireless debugging already makes takes to be found (on this phone, a second or two). */

@@ -38,7 +38,7 @@ enum class Engine(val id: String, val label: String, val models: List<Model>, va
 
     companion object {
         /** Model ids as engines write them: `opus`, `gpt-5.1-codex`, `anthropic/claude-sonnet-4-5`, `ollama/qwen3:30b`. */
-        val MODEL_NAME = Regex("[A-Za-z0-9._:/@+-]{1,80}")
+        val MODEL_NAME = Regex("[A-Za-z0-9._:/@+-]{1,128}")
         fun of(id: String?) = entries.firstOrNull { it.id == id } ?: CLAUDE
     }
 }

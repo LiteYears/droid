@@ -204,7 +204,10 @@ fun AccountScreen(onBack: () -> Unit, onSetup: () -> Unit) {
                 Text(stringResource(R.string.settings_model_next_message, choices[current].detail), Modifier.padding(start = 4.dp, top = 10.dp),
                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp), color = P.muted)
             } else if (engine.custom) {
-                Box(Modifier.padding(top = 14.dp)) { ModelItem(engine, models[engine].orEmpty()) { prefs.setModel(engine, it) } }
+                val customProviders by prefs.customProviders.collectAsState()
+                Box(Modifier.padding(top = 14.dp)) {
+                    ModelItem(engine, models[engine].orEmpty(), if (engine == Engine.OPENCODE) customProviders else emptyList(), onSetup) { prefs.setModel(engine, it) }
+                }
             }
             Spacer(Modifier.height(18.dp))
             KitRow(stringResource(R.string.settings_other_sign_in), Modifier.testTag("other_sign_in"), sub = stringResource(R.string.settings_other_sign_in_detail), line = true,
@@ -313,7 +316,7 @@ internal fun ToggleItem(icon: Int, title: String, detail: String?, on: Boolean, 
     KitRow(title, Modifier.testTag(tag), sub = detail, lead = { IconTile(icon) }, onClick = { set(!on) }) { KitSwitch(on, set) }
 
 @Composable
-private fun ModelItem(engine: Engine, model: String, set: (String) -> Unit) {
+private fun ModelItem(engine: Engine, model: String, customProviders: List<CustomProvider>, onManageProviders: () -> Unit, set: (String) -> Unit) {
     Box {
         var open by remember { mutableStateOf(false) }
         var typing by remember { mutableStateOf(false) }
@@ -334,6 +337,23 @@ private fun ModelItem(engine: Engine, model: String, set: (String) -> Unit) {
                     Icon(painterResource(R.drawable.ic_check), null, Modifier.size(20.dp), tint = if (m.alias == model) P.text else Color.Transparent)
                 }
             }
+            val customModels = customProviders.flatMap { p -> p.models.map { m -> p to m } }
+            if (customModels.isNotEmpty()) {
+                Text(stringResource(R.string.settings_model_custom_providers),
+                    Modifier.padding(start = 16.dp, top = 8.dp, bottom = 2.dp),
+                    style = MaterialTheme.typography.labelSmall, color = P.muted)
+                customModels.take(40).forEach { (p, m) ->
+                    val full = "${p.id}/$m"
+                    Row(Modifier.width(280.dp).clickable { set(full); open = false }.padding(horizontal = 16.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(m.substringAfterLast('/'), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(p.name, style = MaterialTheme.typography.bodySmall, color = P.muted, maxLines = 1)
+                        }
+                        Icon(painterResource(R.drawable.ic_check), null, Modifier.size(20.dp), tint = if (full == model) P.text else Color.Transparent)
+                    }
+                }
+            }
             if (engine.custom) Row(Modifier.width(280.dp).clickable { open = false; typing = true }.padding(horizontal = 16.dp, vertical = 10.dp)
                 .testTag("model_custom"), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.padding(end = 12.dp)) {
@@ -341,6 +361,10 @@ private fun ModelItem(engine: Engine, model: String, set: (String) -> Unit) {
                     Text(stringResource(if (engine == Engine.OPENCODE) R.string.settings_model_other_opencode else R.string.settings_model_other_codex),
                         style = MaterialTheme.typography.bodySmall, color = P.muted)
                 }
+            }
+            if (engine == Engine.OPENCODE) Row(Modifier.width(280.dp).clickable { open = false; onManageProviders() }.padding(horizontal = 16.dp, vertical = 10.dp)
+                .testTag("model_manage_providers"), verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.settings_model_manage_providers), style = MaterialTheme.typography.titleSmall, color = P.muted)
             }
         }
     }

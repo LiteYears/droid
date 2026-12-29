@@ -102,6 +102,8 @@
     <!-- Hint under "Other…" for OpenCode; keep the example as is -->
     <string name="settings_model_other_opencode">provider/model, e.g. anthropic/claude-sonnet-4-5</string>
     <string name="settings_model_other_codex">A model name Codex accepts</string>
+    <string name="settings_model_custom_providers">Your providers</string>
+    <string name="settings_model_manage_providers">Manage providers…</string>
 
     <!-- ===== About and Licenses ===== -->
     <string name="settings_about_title">About</string>

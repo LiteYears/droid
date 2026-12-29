@@ -104,6 +104,8 @@ dependencies {
     implementation(files(sherpaOnnx))  // on-device speech; Setup downloads the models
     implementation(libs.commons.compress)  // unpacks the voice models (tar.bz2)
     implementation(libs.androidx.webkit)  // pages the agent makes: a message channel only Droid's pages can use
+    implementation(libs.shizuku.api)  // optional rootless shell access without Wireless debugging pairing
+    implementation(libs.shizuku.provider)
 
     testImplementation(libs.junit)
     testImplementation(libs.json)
