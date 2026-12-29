@@ -115,13 +115,31 @@ object ShizukuHelper {
         }.apply { isDaemon = true; start() }
         return try {
             runCatching { process.outputStream.close() }
-            if (!process.waitFor(timeoutS, TimeUnit.SECONDS)) {
-                runCatching { process.destroy() }
-                throw IOException("Shizuku shell command timed out after ${timeoutS}s")
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutS)
+            var eofAt = 0L
+            var exitCode: Int? = null
+            while (exitCode == null) {
+                try {
+                    exitCode = process.exitValue()
+                } catch (_: IllegalThreadStateException) {
+                    val now = System.nanoTime()
+                    if (!reader.isAlive && !errReader.isAlive) {
+                        if (eofAt == 0L) eofAt = now
+                        else if (now - eofAt >= TimeUnit.SECONDS.toNanos(2)) {
+                            exitCode = 0
+                            break
+                        }
+                    }
+                    if (now >= deadline) {
+                        runCatching { process.destroy() }
+                        throw IOException("Shizuku shell command timed out after ${timeoutS}s")
+                    }
+                    Thread.sleep(50)
+                }
             }
             reader.join(3_000)
             errReader.join(3_000)
-            process.exitValue() to out.toString()
+            (exitCode ?: 0) to out.toString()
         } catch (e: IOException) {
             throw e
         } catch (t: Throwable) {
