@@ -274,6 +274,10 @@ private fun FirstRun(setup: Setup, onClose: () -> Unit) {
     val withPermissions = rememberWithPermissions()
     // Also on coming back: from Settings or the root manager, say.
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { setup.refresh() }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        val unregister = ShizukuHelper.watchBinder { setup.refresh() }
+        onDispose { unregister() }
+    }
     var started by rememberSaveable { mutableStateOf(false) }
     var picked by rememberSaveable { mutableStateOf<String?>(null) }
     var paste by rememberSaveable { mutableStateOf(false) }
@@ -334,10 +338,12 @@ private fun FirstRun(setup: Setup, onClose: () -> Unit) {
         Page.HELLO -> Words(stringResource(R.string.setup_hello_headline), stringResource(R.string.setup_hello_line))
         Page.CONNECT -> when {
             !s.checked -> Words(stringResource(R.string.setup_one_moment), progress = true)
+            s.busy != null -> Words(stringResource(R.string.setup_connecting), s.busy, progress = true)
             s.access == Access.ROOT -> Words(stringResource(R.string.setup_allow_me))
             pairing && s.pairStep < PairingService.CODE_STEP -> Words(stringResource(PairingService.STEPS[s.pairStep].title))
             pairing && s.pairStep == PairingService.CODE_STEP -> Words(stringResource(R.string.setup_type_code_headline))
             pairing -> Words(stringResource(R.string.setup_connecting), progress = true)
+            s.shizukuRunning && s.helperError != null -> Words(stringResource(R.string.setup_almost_there), s.helperError)
             s.shizukuRunning -> Words(stringResource(R.string.setup_shizuku_connect), stringResource(R.string.setup_shizuku_ready))
             s.paired -> Words(stringResource(R.string.setup_almost_there), s.helperError)
             else -> Words(stringResource(R.string.setup_switches_headline), stringResource(R.string.setup_switches_line))
@@ -401,6 +407,7 @@ private fun FirstRun(setup: Setup, onClose: () -> Unit) {
                                 !s.checked || pairing && s.pairStep >= PairingService.CODE_STEP -> Big("", "setup_wait", enabled = false, hidden = true) {}
                                 s.access == Access.ROOT -> Big(stringResource(R.string.setup_try_again), "setup_retry", enabled = idle) { setup.refresh() }
                                 pairing -> Big(stringResource(R.string.setup_first_open_settings), "setup_open_settings") { openDeveloperOptions(ctx, PairingService.WIRELESS_KEY) }
+                                s.shizukuRunning && s.helperError != null -> Big(stringResource(R.string.setup_try_again), "setup_shizuku_retry", enabled = idle) { setup.connectShizuku() }
                                 s.shizukuRunning -> Big(stringResource(R.string.setup_shizuku_connect), "setup_shizuku", enabled = idle) { setup.connectShizuku() }
                                 s.paired -> Big(stringResource(R.string.setup_try_again), "setup_retry", enabled = idle) { withPermissions(setup::startHelper) }
                                 else -> Big(stringResource(R.string.setup_first_open_settings), "setup_open_settings", enabled = idle) { withPermissions { pair(setup, ctx) } }

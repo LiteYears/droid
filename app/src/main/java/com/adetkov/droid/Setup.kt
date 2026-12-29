@@ -263,11 +263,17 @@ class Setup(private val app: DroidApp) {
             return
         }
         if (ShizukuHelper.isGranted()) {
+            state.update { it.copy(shizukuRunning = true, shizukuGranted = true, helperError = null) }
             startHelper()
             return
         }
         ShizukuHelper.requestPermission { granted ->
-            if (granted) startHelper() else refresh()
+            if (granted) {
+                state.update { it.copy(shizukuRunning = true, shizukuGranted = true, helperError = null) }
+                startHelper()
+            } else {
+                refresh()
+            }
         }
     }
 
@@ -798,6 +804,7 @@ class Setup(private val app: DroidApp) {
             app.adb.ensure(update = true, ask = ask); true  // (one from before an app update is replaced once it's idle)
         } catch (e: Exception) {  // a damaged key or a revoked permission too: the helper is what's missing
             helperError = e.message ?: e.toString()
+            Log.w("Droid", "helper ensure failed: $helperError", e)
             HelperJob.schedule(app)  // tries again once there is Wi-Fi
             false
         }

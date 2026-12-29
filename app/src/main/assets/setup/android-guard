@@ -23,7 +23,7 @@ real() {
 case "$DROID_DISPLAY" in '' | *[!0-9]*) real "$me" "$@" ;; esac
 
 # Whether an argument is exactly $1 (not part of a longer one, or of a quoted string).
-has() { _w=$1; shift; for _a; do [ "$_a" = "$_w" ] && return 0; done; return 1; }
+has() { _hw=$1; shift; for _a; do [ "$_a" = "$_hw" ] && return 0; done; return 1; }
 
 # A window (Android's task) for `am start` with these arguments, when its app has one on another display (the owner's
 # screen, or another agent's) and none on this one: Android would move that one here, taking it from them. An id no

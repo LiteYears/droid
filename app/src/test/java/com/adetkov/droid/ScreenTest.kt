@@ -95,12 +95,12 @@ class ScreenTest {
     }
 
     @Test fun aStillScreenIsShotOnceATapHasHadTimeToShow() {
-        assertEquals(10_400, dueAt(10_000))
-        assertEquals(20_700, dueAt(20_000, setOf(20_100L, 20_300L)))  // the tap's change, then still
+        assertEquals(10_000 + VdHelper.Settle.QUIET, dueAt(10_000))
+        assertEquals(20_300 + VdHelper.Settle.QUIET, dueAt(20_000, setOf(20_100L, 20_300L)))  // the tap's change, then still
     }
 
     @Test fun aBlinkingCursorStillSettles() {
-        assertEquals(5_400, dueAt(5_000, (1..20).map { 5_000L + it * 500 }.toSet()))
+        assertEquals(5_000 + VdHelper.Settle.QUIET, dueAt(5_000, (1..20).map { 5_000L + it * 500 }.toSet()))
     }
 
     @Test fun aScreenThatNeverStopsIsShotAnyway() {

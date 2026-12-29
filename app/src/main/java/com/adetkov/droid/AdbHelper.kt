@@ -85,17 +85,35 @@ class AdbHelper(private val app: Context) {
     private fun startViaShizuku(): BridgeClient {
         val token = randomHex()
         val cmd = "$grantCommand 2>/dev/null; " +
-            "L=$SHELL_BASE/bridge.log; mkdir -p $SHELL_BASE && chmod 700 $SHELL_BASE && rm -f \$L && cd / || exit 1; " +
-            "DROID_TOKEN=$token CLASSPATH='$apk' setsid nohup app_process / com.adetkov.droid.Bridge > \$L 2>&1 < /dev/null & pid=\$!; " +
-            "for i in \$(seq 300); do grep -q '^port=' \$L && break; sleep 0.1; done; " +
-            "grep -q '^port=' \$L || kill \$pid; cat \$L"
-        val (_, out) = ShizukuHelper.execShell(cmd, timeoutS = 45)
+            "L=$SHELL_BASE/bridge.log; " +
+            "mkdir -p $SHELL_BASE && chmod 700 $SHELL_BASE 2>/dev/null; " +
+            "rm -f \$L; cd / || exit 1; " +
+            "if command -v setsid >/dev/null 2>&1; then " +
+            "  DROID_TOKEN=$token CLASSPATH='$apk' setsid /system/bin/app_process / com.adetkov.droid.Bridge > \$L 2>&1 < /dev/null & pid=\$!; " +
+            "else " +
+            "  (trap '' HUP; DROID_TOKEN=$token CLASSPATH='$apk' exec /system/bin/app_process / com.adetkov.droid.Bridge > \$L 2>&1 < /dev/null) & pid=\$!; " +
+            "fi; " +
+            "i=0; while [ \$i -lt 200 ]; do grep -q '^port=' \$L 2>/dev/null && break; sleep 0.1; i=\$((i+1)); done; " +
+            "grep -q '^port=' \$L 2>/dev/null || { kill \$pid 2>/dev/null; echo 'error=bridge timed out'; }; " +
+            "cat \$L 2>/dev/null"
+        val (exitCode, out) = ShizukuHelper.execShell(cmd, timeoutS = 35)
         val bridgePort = Regex("(?m)^port=(\\d+)").find(out)?.groupValues?.get(1)?.toInt()
-            ?: throw HelperException(R.string.setup_problem_did_not_start, out.takeLast(800))
+            ?: run {
+                Log.w(TAG, "Shizuku bridge did not print port (exit=$exitCode): $out")
+                throw HelperException(R.string.setup_problem_did_not_start, out.takeLast(800).ifBlank { "exit $exitCode" })
+            }
         val client = BridgeClient(bridgePort, token)
-        Thread.sleep(600)
-        if (client.ping() == null) {
-            client.quit()
+        var alive = false
+        for (attempt in 1..20) {
+            Thread.sleep(200)
+            if (client.ping() != null) {
+                alive = true
+                break
+            }
+        }
+        if (!alive) {
+            runCatching { client.quit() }
+            Log.w(TAG, "Shizuku bridge started on port $bridgePort but did not answer ping")
             throw HelperException(R.string.setup_problem_stopped)
         }
         prefs.edit { putInt(PORT, client.port); putString(TOKEN, client.token); putBoolean(VIA_SHIZUKU, true); remove(UNTRUSTED) }
